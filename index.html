@@ -22,6 +22,25 @@ h1{font-size:1.9rem;font-weight:800;margin:6px 0 2px;letter-spacing:-.02em}
 .sum div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 .sum b{display:block;font-size:1.6rem;font-weight:800}
 .sum span{color:var(--mut);font-size:.85rem}
+.sum .urgent{border-top:3px solid var(--bad)}
+.sum .upcoming{border-top:3px solid var(--warn)}
+.sum .pending{border-top:3px solid var(--acc)}
+.toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,.48fr);gap:10px;margin:0 0 14px}
+.toolbar label{margin:0}
+.toolbar label span{display:block;font-size:.8rem;color:var(--mut);margin:0 0 4px 2px}
+.toolbar input,.toolbar select{background:var(--card)}
+.list-title{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:8px 0 10px}
+.list-title h2{font-size:1.15rem;margin:0}
+.list-title span{font-size:.85rem;color:var(--mut)}
+.task-section{margin:0 0 20px}
+.section-heading{display:flex;align-items:center;gap:9px;margin:0 0 9px}
+.section-heading h3{font-size:.98rem;margin:0}
+.section-heading span{font-size:.75rem;color:var(--mut);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+.item{box-shadow:0 2px 8px rgba(20,35,43,.035)}
+.item .badge{border-radius:999px;padding:3px 8px;background:var(--card)}
+.item.late .badge{background:color-mix(in srgb,var(--bad) 10%,var(--card))}
+.item.soon .badge{background:color-mix(in srgb,var(--warn) 12%,var(--card))}
+.item.done .badge{background:color-mix(in srgb,var(--ok) 10%,var(--card))}
 .item{background:hsl(var(--mh,210) var(--ts) var(--tl));border:1px solid var(--line);border-left:6px solid var(--acc);border-radius:10px;padding:12px 14px;margin-bottom:10px}
 .item.late{border-left-color:var(--bad)}.item.soon{border-left-color:var(--warn)}.item.done{border-left-color:var(--ok);opacity:.75}
 .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
@@ -52,6 +71,7 @@ summary{cursor:pointer;font-weight:600;padding:6px 0}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 .chips button[aria-pressed="true"]{background:var(--acc);color:var(--on);border-color:var(--acc)}
 @media (max-width:420px){.grid{grid-template-columns:1fr}}
+@media (max-width:520px){.toolbar{grid-template-columns:1fr}.sum div{padding:9px 10px}.sum b{font-size:1.35rem}.section-heading{margin-top:4px}}
 @media (prefers-reduced-motion:no-preference){button{transition:background .15s}}
 </style></head>
 <body><main>
@@ -60,7 +80,12 @@ summary{cursor:pointer;font-weight:600;padding:6px 0}
 <p id="sync" role="status" class="sub" style="font-size:.85rem;margin:-10px 0 14px">Conectando…</p>
 <div class="row" style="margin:-8px 0 14px"><button id="auth">Iniciar sesión con Google</button><span id="account" class="meta"></span></div>
 <div class="sum" id="sum"></div>
+<div class="toolbar" role="search">
+<label><span>Buscar impuesto</span><input id="search" type="search" placeholder="Ej. luz, patente o casa" autocomplete="off"></label>
+<label><span>Estado</span><select id="stateFilter"><option value="all">Todos</option><option value="pending">Pendientes</option><option value="late">Vencidos</option><option value="week">Próximos 7 días</option><option value="paid">Pagados una vez</option></select></label>
+</div>
 <div class="chips" id="chips"></div>
+<div class="list-title"><h2>Vencimientos</h2><span id="resultCount" aria-live="polite"></span></div>
 <div id="last"></div>
 <div id="list"></div>
 
@@ -139,6 +164,9 @@ let M=iso(today()).slice(0,7);
 const shiftM=(m,n)=>{const[a,b]=m.split('-').map(Number);const d=new Date(a,b-1+n,1);return d.getFullYear()+'-'+pad(d.getMonth()+1)};
 const mname=m=>{const[a,b]=m.split('-').map(Number);const s=new Date(a,b-1,1).toLocaleDateString('es',{month:'long',year:'numeric'});return s.charAt(0).toUpperCase()+s.slice(1)};
 const vis=h=>F==='all'||(F==='g'?h==null:String(h)===F);
+let searchTerm='',statusFilter='all';
+const normalizeText=s=>String(s||'').toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+const bucket=t=>t.paidOnce?'paid':diff(t.due)<0?'late':diff(t.due)===0?'today':diff(t.due)<=7?'week':'later';
 const mo=n=>'$ '+Math.round(n).toLocaleString('es');
 const pl=(n,a,b)=>n+' '+(n===1?a:b);
 function mv(n){M=shiftM(M,n);renderMonth()}
@@ -171,21 +199,49 @@ function drawHouses(){
 }
 function render(){
   drawHouses();
-  const T=S.taxes.filter(t=>F==='all'||(F==='g'?t.house==null:String(t.house)===F)).map(t=>({t,i:info(t)})).sort((x,y)=>x.i.o-y.i.o||x.t.due.localeCompare(y.t.due));
-  const late=T.filter(x=>x.i.c==='late').length;
-  const week=T.filter(x=>!x.t.paidOnce&&diff(x.t.due)>=0&&diff(x.t.due)<=7).length;
-  document.getElementById('sum').innerHTML='<div><b>'+late+'</b><span>Vencidos</span></div><div><b>'+week+'</b><span>En 7 días</span></div><div><b>'+T.length+'</b><span>Cargados</span></div>';
-  document.getElementById('list').innerHTML=T.length?T.map(({t,i})=>
-    '<div class="item '+i.c+'" style="--mh:'+MH[parse(t.due).getMonth()]+'"><div class="top"><span class="name">'+esc(t.name)+'</span><span class="badge">'+i.b+'</span></div>'+
-    '<div class="meta">'+fdate(t.due)+' · '+t.freq+(t.house==null?'':' · '+esc(S.houses[t.house]))+'</div><div class="row">'+
-    (t.paidOnce?'':'<input class="amt" type="number" min="0" inputmode="decimal" aria-label="Monto de '+esc(t.name)+'" placeholder="Monto" value="'+(t.amount??'')+'" onchange="setAmt('+t.id+',this.value)"><button class="main" onclick="pay('+t.id+')">Marcar pagado</button><a class="btn" href="'+gcal(t)+'" target="_blank" rel="noopener">Calendario</a>')+
-    '<button onclick="edit('+t.id+')" aria-label="Editar '+esc(t.name)+'">Editar</button><button onclick="del('+t.id+')" aria-label="Borrar '+esc(t.name)+'">Borrar</button></div></div>').join(''):
-    '<p class="empty">Todavía no cargaste impuestos. Agregá el primero más abajo.</p>';
+  const query=normalizeText(searchTerm.trim());
+  const matched=S.taxes.filter(t=>vis(t.house)&&(!query||normalizeText([t.name,S.houses[t.house]||'',t.freq].join(' ')).includes(query)));
+  const late=matched.filter(t=>bucket(t)==='late').length;
+  const week=matched.filter(t=>['today','week'].includes(bucket(t))).length;
+  const pending=matched.filter(t=>!t.paidOnce).length;
+  const passes=t=>{
+    const b=bucket(t);
+    if(statusFilter==='pending')return b!=='paid';
+    if(statusFilter==='late')return b==='late';
+    if(statusFilter==='week')return b==='today'||b==='week';
+    if(statusFilter==='paid')return b==='paid';
+    return true;
+  };
+  const T=matched.filter(passes);
+  const buckets=[
+    ['late','Vencidos'],
+    ['today','Vence hoy'],
+    ['week','Próximos 7 días'],
+    ['later','Más adelante'],
+    ['paid','Pagados una vez']
+  ];
+  document.getElementById('sum').innerHTML='<div class="urgent"><span>Vencidos</span><b>'+late+'</b></div><div class="upcoming"><span>En los próximos 7 días</span><b>'+week+'</b></div><div class="pending"><span>Pendientes</span><b>'+pending+'</b></div>';
+  document.getElementById('resultCount').textContent=T.length+' '+(T.length===1?'impuesto':'impuestos');
+  const card=t=>{
+    const i=info(t);
+    return '<div class="item '+i.c+'" style="--mh:'+MH[parse(t.due).getMonth()]+'"><div class="top"><span class="name">'+esc(t.name)+'</span><span class="badge">'+i.b+'</span></div>'+
+      '<div class="meta">'+fdate(t.due)+' · '+t.freq+(t.house==null?'':' · '+esc(S.houses[t.house]))+'</div><div class="row">'+
+      (t.paidOnce?'':'<input class="amt" type="number" min="0" inputmode="decimal" aria-label="Monto de '+esc(t.name)+'" placeholder="Monto" value="'+(t.amount??'')+'" onchange="setAmt('+t.id+',this.value)"><button class="main" onclick="pay('+t.id+')">Marcar pagado</button><a class="btn" href="'+gcal(t)+'" target="_blank" rel="noopener">Calendario</a>')+
+      '<button onclick="edit('+t.id+')" aria-label="Editar '+esc(t.name)+'">Editar</button><button onclick="del('+t.id+')" aria-label="Borrar '+esc(t.name)+'">Borrar</button></div></div>';
+  };
+  const sections=buckets.map(([key,title])=>{
+    const items=T.filter(t=>bucket(t)===key).sort((a,b)=>a.due.localeCompare(b.due));
+    if(!items.length)return '';
+    return '<section class="task-section" aria-label="'+title+'"><div class="section-heading"><h3>'+title+'</h3><span>'+items.length+'</span></div>'+items.map(card).join('')+'</section>';
+  }).join('');
+  document.getElementById('list').innerHTML=sections||(S.taxes.length?'<p class="empty">No encontramos impuestos con esa búsqueda o esos filtros.</p>':'<p class="empty">Todavía no cargaste impuestos. Agregá el primero más abajo.</p>');
   const tot=S.log.reduce((s,l)=>s+(Number(l.amount)||0),0);
   document.getElementById('hs').textContent='Pagos registrados ('+S.log.length+')'+(tot?' · total $ '+tot.toLocaleString('es'):'');
   document.getElementById('hist').innerHTML=S.log.length?S.log.map((l,i)=>[l,i]).reverse().map(([l,i])=>'<div class="log"><span>'+esc(l.name)+' · '+fdate(l.date)+'</span><span>'+money(l.amount)+' <button onclick="undo('+i+')" style="min-height:32px;padding:4px 10px;margin-left:6px">Deshacer</button></span></div>').join(''):'<p class="empty">Cuando marques un pago, queda registrado acá.</p>';
   renderMonth();renderLast();
 }
+document.getElementById('search').addEventListener('input',e=>{searchTerm=e.target.value;render()});
+document.getElementById('stateFilter').addEventListener('change',e=>{statusFilter=e.target.value;render()});
 function setAmt(id,v){rememberUndo();const t=S.taxes.find(x=>x.id===id);t.amount=v===''?null:Number(v);save();toast('Monto actualizado')}
 function pay(id){
   rememberUndo();
