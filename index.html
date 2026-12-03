@@ -54,6 +54,7 @@ summary{cursor:pointer;font-weight:600;padding:6px 0}
 <h1>Mis impuestos</h1>
 <p class="sub">Qué vence, qué ya pagaste y qué viene después.</p>
 <p id="sync" role="status" class="sub" style="font-size:.85rem;margin:-10px 0 14px">Conectando…</p>
+<div class="row" style="margin:-8px 0 14px"><button id="auth">Iniciar sesión con Google</button><span id="account" class="meta"></span></div>
 <div class="sum" id="sum"></div>
 <div class="chips" id="chips"></div>
 <div id="last"></div>
@@ -93,6 +94,9 @@ summary{cursor:pointer;font-weight:600;padding:6px 0}
 <details class="panel"><summary id="hs">Pagos registrados</summary><div id="hist"></div></details>
 </main>
 <div id="toast" role="status"></div>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script>
 const K='impuestos-v1';let S={taxes:[],log:[],n:{},houses:['Casa 1','Casa 2']};let F='all',undoSnapshot=null;
 try{const r=localStorage.getItem(K);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
@@ -257,39 +261,86 @@ document.getElementById('notif').onclick=async()=>{
 };
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){render();notify()}});
 ['h0','h1'].forEach((id,i)=>{const e=document.getElementById(id);e.value=S.houses[i];e.onchange=()=>{rememberUndo();S.houses[i]=e.value.trim()||'Casa '+(i+1);save();render();toast('Casa actualizada')}});
-let ref=null,ready=false,first=true,q=Promise.resolve();
 const status=t=>{document.getElementById('sync').textContent=t};
-let inflight=0,failed=false;
-function push(){if(!ref||!ready)return;inflight++;q=q.then(()=>ref.set(JSON.parse(JSON.stringify({taxes:S.taxes,log:S.log,houses:S.houses})))).then(()=>{inflight--;failed=false;status('Sincronizado con tus otros dispositivos')},e=>{inflight--;failed=true;status('No se pudo sincronizar ('+((e&&e.code)||'error')+'). Los cambios quedan en este dispositivo.')})}
+const authButton=document.getElementById('auth'),accountLabel=document.getElementById('account');
+let auth=null,db=null,currentUser=null,activeSync=null;
 function syncInputs(){['h0','h1'].forEach((id,i)=>{document.getElementById(id).value=S.houses[i]})}
-(async()=>{
-  try{
-    const cl=window.claude;if(!cl){status('Solo en este dispositivo');return}
-    const [db,user]=await Promise.all([cl.use('db'),cl.use('user')]);
-    const uid=user?await user.id():null;
-    if(!db||!uid){status('Solo en este dispositivo: iniciá sesión para sincronizar');return}
-    status('Conectando…');
-    const tm=setTimeout(()=>status('Sin conexión todavía. Los cambios quedan en este dispositivo.'),10000);
-    ref=db.doc('data/users/'+uid+'/state');
-    ref.onSnapshot(snap=>{
-      if(snap.metadata.hasPendingWrites||snap.metadata.fromCache||inflight>0||failed)return;
-      clearTimeout(tm);
-      const r=snap.exists?JSON.parse(JSON.stringify(snap.data())):null;
-      if(first){
-        first=false;
-        if(r){
-          const ids=new Set((r.taxes||[]).map(t=>t.id));
-          S.taxes=(r.taxes||[]).concat(S.taxes.filter(t=>!ids.has(t.id)));
-          const k=l=>l.name+l.date+l.amount,ks=new Set((r.log||[]).map(k));
-          S.log=(r.log||[]).concat(S.log.filter(l=>!ks.has(k(l))));
-          S.houses=r.houses||S.houses;
-        }
-        ready=true;store();render();syncInputs();push();return;
+function push(){
+  const session=activeSync;
+  if(!session||!session.ready)return;
+  session.inflight++;
+  const data=JSON.parse(JSON.stringify({taxes:S.taxes,log:S.log,houses:S.houses}));
+  session.queue=session.queue.then(()=>session.ref.set(data)).then(()=>{
+    session.inflight--;
+    if(activeSync===session){session.failed=false;status('Sincronizado con tus otros dispositivos')}
+  },e=>{
+    session.inflight--;
+    if(activeSync===session){session.failed=true;status('No se pudo sincronizar ('+((e&&e.code)||'error')+'). Los cambios quedan en este dispositivo.')}
+  });
+}
+function useAccount(user){
+  if(activeSync&&activeSync.unsubscribe)activeSync.unsubscribe();
+  activeSync=null;currentUser=user;
+  authButton.textContent=user?'Cerrar sesión':'Iniciar sesión con Google';
+  accountLabel.textContent=user?(user.email||'Sesión iniciada'):'';
+  if(!user){status('Solo en este dispositivo');return}
+  const session={ref:db.collection('users').doc(user.uid),ready:false,first:true,queue:Promise.resolve(),inflight:0,failed:false,unsubscribe:null};
+  activeSync=session;
+  status('Conectando con Firebase…');
+  const timeout=setTimeout(()=>{if(activeSync===session)status('Sin conexión todavía. Los cambios quedan en este dispositivo.')},10000);
+  session.unsubscribe=session.ref.onSnapshot(snap=>{
+    if(activeSync!==session||snap.metadata.hasPendingWrites||snap.metadata.fromCache||session.inflight>0||session.failed)return;
+    clearTimeout(timeout);
+    if(session.first){
+      session.first=false;session.ready=true;
+      if(snap.exists){
+        const remote=snap.data();
+        S.taxes=Array.isArray(remote.taxes)?remote.taxes:[];
+        S.log=Array.isArray(remote.log)?remote.log:[];
+        if(Array.isArray(remote.houses))S.houses=remote.houses;
+        store();render();syncInputs();
+        status('Sincronizado con tus otros dispositivos');
+      }else{
+        store();push();
       }
-      if(r){S.taxes=r.taxes||[];S.log=r.log||[];S.houses=r.houses||S.houses;store();render();syncInputs();status('Sincronizado con tus otros dispositivos')}
-    },e=>status('No se pudo sincronizar ('+((e&&e.code)||'error')+')'));
-  }catch(e){status('Solo en este dispositivo')}
-})();
+      return;
+    }
+    if(snap.exists){
+      const remote=snap.data();
+      S.taxes=Array.isArray(remote.taxes)?remote.taxes:[];
+      S.log=Array.isArray(remote.log)?remote.log:[];
+      if(Array.isArray(remote.houses))S.houses=remote.houses;
+      store();render();syncInputs();status('Sincronizado con tus otros dispositivos');
+    }
+  },e=>{
+    clearTimeout(timeout);
+    if(activeSync===session)status('No se pudo sincronizar ('+((e&&e.code)||'error')+'). Los cambios quedan en este dispositivo.');
+  });
+}
+authButton.onclick=async()=>{
+  if(!auth)return;
+  try{
+    if(currentUser)await auth.signOut();
+    else await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
+  }catch(e){status('No se pudo iniciar sesión ('+((e&&e.code)||'error')+'). Los datos siguen en este dispositivo.')}
+};
+if(typeof firebase==='undefined'){
+  authButton.disabled=true;status('Firebase no está disponible. Los datos quedan en este dispositivo.');
+}else{
+  try{
+    firebase.initializeApp({
+      apiKey:'AIzaSyBAwQ-bbwSU9LzaZxPWhieMV-TSDr4QRuA',
+      authDomain:'impuestos-5a470.firebaseapp.com',
+      projectId:'impuestos-5a470',
+      storageBucket:'impuestos-5a470.firebasestorage.app',
+      messagingSenderId:'964707526803',
+      appId:'1:964707526803:web:07c5d504ccef44d6c50566',
+      measurementId:'G-D3NGPZCTB6'
+    });
+    auth=firebase.auth();db=firebase.firestore();
+    auth.onAuthStateChanged(useAccount,e=>status('No se pudo verificar la sesión ('+((e&&e.code)||'error')+').'));
+  }catch(e){authButton.disabled=true;status('No se pudo conectar con Firebase ('+((e&&e.code)||'error')+'). Los datos quedan en este dispositivo.')}
+}
 document.getElementById('bkshow').onclick=async()=>{
   const t=document.getElementById('bk'),m=document.getElementById('bkmsg');
   t.value=JSON.stringify({taxes:S.taxes,log:S.log,houses:S.houses});t.focus();t.select();
